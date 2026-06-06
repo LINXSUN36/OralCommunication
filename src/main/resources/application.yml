@@ -5,6 +5,10 @@ realtime:
   # 调试用途：audio.stop 后将收到的音频分片原样落盘
   audioDumpDir: ./tmp/audio-dumps
   audioDumpMaxBytes: 10485760
+  # 调试用途：将 webm 解码为 pcm（s16le/16k/mono）。需要本机可用的 ffmpeg 命令
+  ffmpegPath: ffmpeg
+  ffmpegTimeoutSeconds: 10
+  pcmDumpDir: ./tmp/audio-pcm
 
 management:
   endpoints:
