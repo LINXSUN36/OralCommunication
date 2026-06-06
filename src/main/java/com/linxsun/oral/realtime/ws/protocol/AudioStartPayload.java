@@ -7,6 +7,7 @@ public class AudioStartPayload {
     private String codec;       // e.g. opus
     private String container;   // e.g. webm
     private Integer sampleRate; // e.g. 48000
+    private Integer channels;   // e.g. 1
     private Integer chunkMs;    // e.g. 200
 
     public String getCodec() {
@@ -31,6 +32,14 @@ public class AudioStartPayload {
 
     public void setSampleRate(Integer sampleRate) {
         this.sampleRate = sampleRate;
+    }
+
+    public Integer getChannels() {
+        return channels;
+    }
+
+    public void setChannels(Integer channels) {
+        this.channels = channels;
     }
 
     public Integer getChunkMs() {

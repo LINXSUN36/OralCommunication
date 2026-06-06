@@ -44,17 +44,22 @@ Server:
 ### 2) Start audio
 Client:
 ```json
-{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"chunkMs":200}}
+{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"channels":1,"chunkMs":200}}
 ```
 Server:
 ```json
 {"type":"server.audio.started","requestId":"r2","payload":{"streamId":"..."}}
 ```
 
+> Low-latency mode (recommended for future streaming ASR): client pushes raw PCM (s16le/16k/mono). No need to wait for full recording and no FFmpeg required:
+> ```json
+> {"type":"audio.start","requestId":"r2","payload":{"codec":"pcm_s16le","container":"pcm","sampleRate":16000,"channels":1,"chunkMs":20}}
+> ```
+
 ### 3) Send audio chunk (binary frame)
 Binary frame format:
 - First 4 bytes: `int32 seq` (big-endian, Java `ByteBuffer.getInt()` default)
-- Remaining bytes: raw audio bytes (usually webm/opus fragment)
+- Remaining bytes: raw audio bytes (`container=webm`: webm/opus fragment; `container=pcm`: PCM s16le bytes)
 
 Server ACK (text frame):
 ```json
@@ -68,7 +73,9 @@ Client:
 ```
 Server may return:
 - `server.audio.saved`: dumped `.webm`
-- `server.audio.pcm.saved`: decoded `.pcm` if FFmpeg is available
+- `server.audio.pcm.saved`:
+  - `container=webm`: decoded `.pcm` if FFmpeg is available
+  - `container=pcm`: PCM chunks are dumped progressively (no FFmpeg required)
 - `server.audio.stopped`
 
 ## Config (application.yml)
@@ -79,7 +86,7 @@ Server may return:
 - `realtime.audioDumpMaxBytes` (default `10MB`)
 - `realtime.ffmpegPath` (default `ffmpeg`)
 - `realtime.ffmpegTimeoutSeconds` (default `10`)
-- `realtime.pcmDumpDir` (default `./tmp/audio-pcm`)
+- `realtime.pcmDumpDir` (default `./tmp/audio-pcm`, used for both webm->pcm decode output and pcm streaming dump)
 
 ## Contribution
 Please keep PRs small and focused (one PR = one change):

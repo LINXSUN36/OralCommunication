@@ -53,6 +53,30 @@
   </div>
 
   <div class="row">
+    <label>container：</label>
+    <select id="container">
+      <option value="webm" selected>webm（调试：录完再转）</option>
+      <option value="pcm">pcm（低延迟：直接推 PCM s16le）</option>
+    </select>
+    <label>codec：</label>
+    <select id="codec">
+      <option value="opus" selected>opus</option>
+      <option value="pcm_s16le">pcm_s16le</option>
+    </select>
+    <label>sampleRate：</label>
+    <select id="sampleRate">
+      <option value="48000" selected>48000</option>
+      <option value="16000">16000</option>
+    </select>
+    <label>channels：</label>
+    <select id="channels">
+      <option value="1" selected>1</option>
+      <option value="2">2</option>
+    </select>
+    <span class="hint">提示：本测试页发送随机 bytes，仅用于验证服务端 ACK/落盘；真实 PCM 需采集麦克风并转 s16le。</span>
+  </div>
+
+  <div class="row">
     <label>chunk seq：</label>
     <input id="seq" value="1" />
     <label>bytes：</label>
@@ -164,16 +188,27 @@
     });
 
     $("btnAudioStart").addEventListener("click", () => {
+      const container = $("container").value;
+      const codec = $("codec").value;
+      const sampleRate = parseInt($("sampleRate").value, 10) || 16000;
+      const channels = parseInt($("channels").value, 10) || 1;
+
       sendJson({
         type: "audio.start",
         requestId: "r-" + Date.now(),
         payload: {
-          codec: "opus",
-          container: "webm",
-          sampleRate: 48000,
+          codec,
+          container,
+          sampleRate,
+          channels,
           chunkMs: 200
         }
       });
+
+      // 给 PCM 模式一个更合理的默认 bytes（20ms * 16k * 1ch * 2bytes = 640）
+      if (container === "pcm" && $("bytes").value === "320") {
+        $("bytes").value = "640";
+      }
     });
 
     $("btnSendChunk").addEventListener("click", () => {

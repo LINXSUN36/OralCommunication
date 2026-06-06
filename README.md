@@ -44,17 +44,22 @@ mvn spring-boot:run
 ### 2) 开始音频
 客户端发送（文本帧）：
 ```json
-{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"chunkMs":200}}
+{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"channels":1,"chunkMs":200}}
 ```
 服务端返回：
 ```json
 {"type":"server.audio.started","requestId":"r2","payload":{"streamId":"..."}}
 ```
 
+> 低延迟模式（推荐后续接入流式 ASR）：客户端直接推 PCM（s16le/16k/mono），无需等待录完也无需 FFmpeg：
+> ```json
+> {"type":"audio.start","requestId":"r2","payload":{"codec":"pcm_s16le","container":"pcm","sampleRate":16000,"channels":1,"chunkMs":20}}
+> ```
+
 ### 3) 发送音频分片（二进制帧）
 二进制帧格式：
 - 前 4 字节：`int32 seq`（大端序，Java `ByteBuffer.getInt()` 默认）
-- 后续：音频原始 bytes（通常为 webm/opus 分片数据）
+- 后续：音频原始 bytes（`container=webm` 时为 webm/opus 分片；`container=pcm` 时为 PCM s16le 原始 bytes）
 
 服务端每收到一帧，会返回（文本帧）：
 ```json
@@ -68,7 +73,9 @@ mvn spring-boot:run
 ```
 服务端可能依次返回：
 - `server.audio.saved`：已将收到的音频分片原样落盘为 `.webm`
-- `server.audio.pcm.saved`：若 FFmpeg 可用，已解码为 `.pcm`（16k/mono/s16le）
+- `server.audio.pcm.saved`：
+  - `container=webm`：若 FFmpeg 可用，已解码为 `.pcm`（16k/mono/s16le）
+  - `container=pcm`：已将收到的 PCM 分片流式落盘为 `.pcm`（无需 FFmpeg）
 - `server.audio.stopped`
 
 ## 配置项（application.yml）
@@ -79,7 +86,7 @@ mvn spring-boot:run
 - `realtime.audioDumpMaxBytes`：单次会话最大缓存字节数（默认 10MB）
 - `realtime.ffmpegPath`：ffmpeg 命令路径（默认 `ffmpeg`）
 - `realtime.ffmpegTimeoutSeconds`：解码超时秒数（默认 `10`）
-- `realtime.pcmDumpDir`：pcm 落盘目录（默认 `./tmp/audio-pcm`）
+- `realtime.pcmDumpDir`：pcm 落盘目录（默认 `./tmp/audio-pcm`，用于 webm->pcm 解码结果以及 pcm 流式落盘）
 
 ## 参与贡献
 建议保持「每个 PR 只做一件事」，便于 review 与回滚：
