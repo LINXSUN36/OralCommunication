@@ -25,6 +25,7 @@ mvn spring-boot:run
 - OpenAPI JSON：`http://localhost:8080/v3/api-docs`
 - 场景列表：`GET http://localhost:8080/api/scenes`
 - 场景详情：`GET http://localhost:8080/api/scenes/{id}`
+- H2 Console（开发调试）：`http://localhost:8080/h2-console`（JDBC URL 默认 `jdbc:h2:mem:oral`）
 
 ## /realtime WebSocket 最小协议（MVP）
 
@@ -71,6 +72,9 @@ mvn spring-boot:run
 - `server.audio.stopped`
 
 ## 配置项（application.yml）
+- H2 数据库（默认内存库）：
+  - `spring.datasource.url`：默认 `jdbc:h2:mem:oral`
+  - `spring.h2.console.enabled`：默认 `true`，路径 `/h2-console`
 - `realtime.audioDumpDir`：webm 落盘目录（默认 `./tmp/audio-dumps`）
 - `realtime.audioDumpMaxBytes`：单次会话最大缓存字节数（默认 10MB）
 - `realtime.ffmpegPath`：ffmpeg 命令路径（默认 `ffmpeg`）
