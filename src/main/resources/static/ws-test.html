@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OralCommunicationTool - /realtime WebSocket 测试页</title>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; padding: 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    input, select, button { padding: 8px 10px; }
+    input { width: 260px; }
+    button { cursor: pointer; }
+    pre { background: #0b1020; color: #e6e6e6; padding: 12px; border-radius: 8px; overflow: auto; max-height: 420px; }
+    .hint { color: #666; font-size: 12px; }
+    .ok { color: #0a7; }
+    .bad { color: #c33; }
+  </style>
+</head>
+<body>
+  <h2>/realtime WebSocket 测试页（MVP）</h2>
+  <div class="hint">
+    用于本地手动联调：连接 WebSocket、发送 session.create / audio.start / audio.stop、发送二进制 audio.chunk（4字节 seq + bytes）。
+  </div>
+
+  <div class="row">
+    <label>WS 地址：</label>
+    <input id="wsUrl" value="ws://localhost:8080/realtime" />
+    <button id="btnConnect">连接</button>
+    <button id="btnClose" disabled>断开</button>
+    <span id="status" class="hint">未连接</span>
+  </div>
+
+  <div class="row">
+    <label>sceneId：</label>
+    <select id="sceneId">
+      <option value="interview">interview</option>
+      <option value="ordering">ordering</option>
+      <option value="meeting">meeting</option>
+    </select>
+
+    <label>difficulty：</label>
+    <select id="difficulty">
+      <option value="A1">A1</option>
+      <option value="A2" selected>A2</option>
+      <option value="B1">B1</option>
+      <option value="B2">B2</option>
+    </select>
+
+    <button id="btnSessionCreate" disabled>session.create</button>
+    <button id="btnAudioStart" disabled>audio.start</button>
+    <button id="btnSendChunk" disabled>发送 chunk</button>
+    <button id="btnAudioStop" disabled>audio.stop</button>
+  </div>
+
+  <div class="row">
+    <label>chunk seq：</label>
+    <input id="seq" value="1" />
+    <label>bytes：</label>
+    <input id="bytes" value="320" />
+    <span class="hint">（发送随机 bytes，便于验证 server.audio.ack）</span>
+  </div>
+
+  <div class="row">
+    <button id="btnClear">清空日志</button>
+  </div>
+
+  <pre id="log"></pre>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const logEl = $("log");
+    const statusEl = $("status");
+    let ws = null;
+    let sessionId = null;
+
+    function log(line, cls) {
+      const ts = new Date().toISOString();
+      const prefix = `[${ts}] `;
+      const text = prefix + line;
+      if (cls === "ok") {
+        logEl.textContent += text + "\n";
+      } else if (cls === "bad") {
+        logEl.textContent += text + "\n";
+      } else {
+        logEl.textContent += text + "\n";
+      }
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function setStatus(text, ok) {
+      statusEl.textContent = text;
+      statusEl.className = ok ? "ok" : "bad";
+    }
+
+    function setButtons(connected) {
+      $("btnClose").disabled = !connected;
+      $("btnSessionCreate").disabled = !connected;
+      $("btnAudioStart").disabled = !connected;
+      $("btnAudioStop").disabled = !connected;
+      $("btnSendChunk").disabled = !connected;
+    }
+
+    function sendJson(obj) {
+      const s = JSON.stringify(obj);
+      ws.send(s);
+      log(">> " + s);
+    }
+
+    $("btnConnect").addEventListener("click", () => {
+      const url = $("wsUrl").value.trim();
+      if (!url) return;
+
+      ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+
+      setStatus("连接中...", true);
+      setButtons(false);
+
+      ws.onopen = () => {
+        setStatus("已连接", true);
+        setButtons(true);
+        log("WebSocket opened", "ok");
+      };
+      ws.onclose = () => {
+        setStatus("已断开", false);
+        setButtons(false);
+        log("WebSocket closed", "bad");
+        ws = null;
+        sessionId = null;
+      };
+      ws.onerror = (e) => {
+        setStatus("连接错误（见控制台）", false);
+        log("WebSocket error", "bad");
+        console.error(e);
+      };
+      ws.onmessage = (evt) => {
+        if (typeof evt.data === "string") {
+          log("<< " + evt.data);
+          try {
+            const msg = JSON.parse(evt.data);
+            if (msg && msg.type === "server.ack" && msg.payload && msg.payload.sessionId) {
+              sessionId = msg.payload.sessionId;
+            }
+          } catch (_) {}
+        } else {
+          log("<< (binary message, " + evt.data.byteLength + " bytes)");
+        }
+      };
+    });
+
+    $("btnClose").addEventListener("click", () => {
+      if (ws) ws.close();
+    });
+
+    $("btnSessionCreate").addEventListener("click", () => {
+      sendJson({
+        type: "session.create",
+        requestId: "r-" + Date.now(),
+        payload: {
+          sceneId: $("sceneId").value,
+          difficulty: $("difficulty").value
+        }
+      });
+    });
+
+    $("btnAudioStart").addEventListener("click", () => {
+      sendJson({
+        type: "audio.start",
+        requestId: "r-" + Date.now(),
+        payload: {
+          codec: "opus",
+          container: "webm",
+          sampleRate: 48000,
+          chunkMs: 200
+        }
+      });
+    });
+
+    $("btnSendChunk").addEventListener("click", () => {
+      if (!ws) return;
+      const seq = parseInt($("seq").value, 10) || 0;
+      const n = Math.max(0, parseInt($("bytes").value, 10) || 0);
+
+      // 4字节 seq + n bytes payload
+      const buf = new ArrayBuffer(4 + n);
+      const view = new DataView(buf);
+      view.setInt32(0, seq, false); // big-endian
+      for (let i = 0; i < n; i++) {
+        view.setUint8(4 + i, (Math.random() * 256) | 0);
+      }
+      ws.send(buf);
+      log(`>> (binary chunk) seq=${seq}, bytes=${n}`);
+      $("seq").value = String(seq + 1);
+    });
+
+    $("btnAudioStop").addEventListener("click", () => {
+      sendJson({
+        type: "audio.stop",
+        requestId: "r-" + Date.now(),
+        payload: {
+          reason: "user_stop"
+        }
+      });
+    });
+
+    $("btnClear").addEventListener("click", () => {
+      logEl.textContent = "";
+    });
+
+    setButtons(false);
+  </script>
+</body>
+</html>
+
