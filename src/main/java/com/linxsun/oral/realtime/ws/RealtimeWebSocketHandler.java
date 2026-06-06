@@ -3,8 +3,10 @@ package com.linxsun.oral.realtime.ws;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linxsun.oral.realtime.audio.AudioDecodeService;
 import com.linxsun.oral.realtime.audio.AudioDumpService;
 import com.linxsun.oral.realtime.ws.protocol.AudioChunkAckPayload;
+import com.linxsun.oral.realtime.ws.protocol.AudioPcmSavedPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioSavedPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioStartPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioStartedPayload;
@@ -44,10 +46,12 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
 
     private final ObjectMapper objectMapper;
     private final AudioDumpService audioDumpService;
+    private final AudioDecodeService audioDecodeService;
 
-    public RealtimeWebSocketHandler(ObjectMapper objectMapper, AudioDumpService audioDumpService) {
+    public RealtimeWebSocketHandler(ObjectMapper objectMapper, AudioDumpService audioDumpService, AudioDecodeService audioDecodeService) {
         this.objectMapper = objectMapper;
         this.audioDumpService = audioDumpService;
+        this.audioDecodeService = audioDecodeService;
     }
 
     @Override
@@ -203,6 +207,22 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
                         event.getRequestId(),
                         new AudioSavedPayload(streamId, savedPath.toString(), audioBuffer.size())
                 ))));
+
+                // 解码为 PCM（用于后续 ASR 调试）。如果失败，仅返回错误事件，不影响 audio.stopped。
+                try {
+                    Path pcmPath = audioDecodeService.decodeWebmToPcm16kMono(streamId, savedPath);
+                    session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                            "server.audio.pcm.saved",
+                            event.getRequestId(),
+                            new AudioPcmSavedPayload(streamId, pcmPath.toString(), 16000, 1)
+                    ))));
+                } catch (Exception e) {
+                    session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                            "server.error",
+                            event.getRequestId(),
+                            "audio_decode_failed"
+                    ))));
+                }
             } catch (Exception e) {
                 session.sendMessage(new TextMessage(writeJson(new WsEvent(
                         "server.error",
