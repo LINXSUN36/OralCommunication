@@ -14,6 +14,7 @@ import com.linxsun.oral.realtime.ws.protocol.AudioStopPayload;
 import com.linxsun.oral.realtime.ws.protocol.ServerAckPayload;
 import com.linxsun.oral.realtime.ws.protocol.SessionCreatePayload;
 import com.linxsun.oral.realtime.ws.protocol.WsEvent;
+import com.linxsun.oral.scene.SceneService;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.BinaryMessage;
@@ -40,6 +41,7 @@ import java.util.UUID;
 public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
 
     private static final String ATTR_SESSION_ID = "realtime.sessionId";
+    private static final String ATTR_SCENE_ID = "realtime.sceneId";
     private static final String ATTR_AUDIO_ACTIVE = "realtime.audioActive";
     private static final String ATTR_AUDIO_STREAM_ID = "realtime.audioStreamId";
     private static final String ATTR_AUDIO_BUFFER = "realtime.audioBuffer";
@@ -47,11 +49,18 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
     private final ObjectMapper objectMapper;
     private final AudioDumpService audioDumpService;
     private final AudioDecodeService audioDecodeService;
+    private final SceneService sceneService;
 
-    public RealtimeWebSocketHandler(ObjectMapper objectMapper, AudioDumpService audioDumpService, AudioDecodeService audioDecodeService) {
+    public RealtimeWebSocketHandler(
+            ObjectMapper objectMapper,
+            AudioDumpService audioDumpService,
+            AudioDecodeService audioDecodeService,
+            SceneService sceneService
+    ) {
         this.objectMapper = objectMapper;
         this.audioDumpService = audioDumpService;
         this.audioDecodeService = audioDecodeService;
+        this.sceneService = sceneService;
     }
 
     @Override
@@ -150,9 +159,20 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
             return;
         }
 
+        // 校验 sceneId 是否存在（避免后续“场景/状态机/对话”接入后出现非法会话）。
+        if (sceneService.findById(payload.getSceneId()).isEmpty()) {
+            session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                    "server.error",
+                    event.getRequestId(),
+                    "scene_not_found"
+            ))));
+            return;
+        }
+
         // 最小实现：生成 sessionId 返回。后续 PR 再接入“场景/状态机/ASR/TTS”等。
         String sessionId = UUID.randomUUID().toString();
         session.getAttributes().put(ATTR_SESSION_ID, sessionId);
+        session.getAttributes().put(ATTR_SCENE_ID, payload.getSceneId());
         WsEvent ack = new WsEvent("server.ack", event.getRequestId(), new ServerAckPayload(sessionId));
         session.sendMessage(new TextMessage(writeJson(ack)));
     }
