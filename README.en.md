@@ -1,36 +1,85 @@
 # OralCommunicationTool
 
-#### Description
-{**When you're done, you can delete the content in this README and update the file with details for others getting started with your repository**}
+A backend service for English oral communication practice (Spring Boot), providing:
+- REST APIs: health check, scene list/detail
+- WebSocket `/realtime`: audio chunk upload (debug dump) + minimal event protocol
+- OpenAPI/Swagger: API docs (`/swagger-ui`)
 
-#### Software Architecture
-Software architecture description
+## Quick Start
 
-#### Installation
+### Requirements
+- JDK 17+
+- Maven 3.8+
+- (Optional) FFmpeg: decode dumped `.webm` into `PCM(16k/mono)` for future ASR integration
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+### Run
+```bash
+mvn spring-boot:run
+```
 
-#### Instructions
+Default port: `8080`
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+### Useful URLs
+- Health: `GET http://localhost:8080/api/health`
+- Swagger UI: `http://localhost:8080/swagger-ui/index.html`
+- OpenAPI JSON: `http://localhost:8080/v3/api-docs`
+- Scenes: `GET http://localhost:8080/api/scenes`
+- Scene detail: `GET http://localhost:8080/api/scenes/{id}`
 
-#### Contribution
+## /realtime WebSocket Minimal Protocol (MVP)
 
-1.  Fork the repository
-2.  Create Feat_xxx branch
-3.  Commit your code
-4.  Create Pull Request
+Connect: `ws://localhost:8080/realtime`
 
+### 1) Create session
+Client (text frame):
+```json
+{"type":"session.create","requestId":"r1","payload":{"sceneId":"interview","difficulty":"A2"}}
+```
+Server:
+```json
+{"type":"server.ack","requestId":"r1","payload":{"sessionId":"..."}}
+```
 
-#### Gitee Feature
+### 2) Start audio
+Client:
+```json
+{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"chunkMs":200}}
+```
+Server:
+```json
+{"type":"server.audio.started","requestId":"r2","payload":{"streamId":"..."}}
+```
 
-1.  You can use Readme\_XXX.md to support different languages, such as Readme\_en.md, Readme\_zh.md
-2.  Gitee blog [blog.gitee.com](https://blog.gitee.com)
-3.  Explore open source project [https://gitee.com/explore](https://gitee.com/explore)
-4.  The most valuable open source project [GVP](https://gitee.com/gvp)
-5.  The manual of Gitee [https://gitee.com/help](https://gitee.com/help)
-6.  The most popular members  [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+### 3) Send audio chunk (binary frame)
+Binary frame format:
+- First 4 bytes: `int32 seq` (big-endian, Java `ByteBuffer.getInt()` default)
+- Remaining bytes: raw audio bytes (usually webm/opus fragment)
+
+Server ACK (text frame):
+```json
+{"type":"server.audio.ack","payload":{"seq":123,"receivedBytes":4567}}
+```
+
+### 4) Stop audio
+Client:
+```json
+{"type":"audio.stop","requestId":"r3","payload":{"reason":"user_stop"}}
+```
+Server may return:
+- `server.audio.saved`: dumped `.webm`
+- `server.audio.pcm.saved`: decoded `.pcm` if FFmpeg is available
+- `server.audio.stopped`
+
+## Config (application.yml)
+- `realtime.audioDumpDir` (default `./tmp/audio-dumps`)
+- `realtime.audioDumpMaxBytes` (default `10MB`)
+- `realtime.ffmpegPath` (default `ffmpeg`)
+- `realtime.ffmpegTimeoutSeconds` (default `10`)
+- `realtime.pcmDumpDir` (default `./tmp/audio-pcm`)
+
+## Contribution
+Please keep PRs small and focused (one PR = one change):
+1. Fork the repository
+2. Create a `feat-xxx` branch
+3. Commit your code
+4. Create a Pull Request

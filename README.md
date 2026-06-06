@@ -1,39 +1,85 @@
 # OralCommunicationTool
 
-#### 介绍
-{**以下是 Gitee 平台说明，您可以替换此简介**
-Gitee 是 OSCHINA 推出的基于 Git 的代码托管平台（同时支持 SVN）。专为开发者提供稳定、高效、安全的云端软件开发协作平台
-无论是个人、团队、或是企业，都能够用 Gitee 实现代码托管、项目管理、协作开发。企业项目请看 [https://gitee.com/enterprises](https://gitee.com/enterprises)}
+一个用于英文口语练习的后端服务（Spring Boot），提供：
+- REST API：健康检查、场景列表/详情
+- WebSocket：`/realtime` 语音分片上传（调试落盘）与基础事件协议
+- OpenAPI/Swagger：接口文档（`/swagger-ui`）
 
-#### 软件架构
-软件架构说明
+## 快速开始
 
+### 环境要求
+- JDK 17+
+- Maven 3.8+
+- （可选）FFmpeg：用于将落盘的 `.webm` 解码成 `PCM(16k/mono)` 方便后续对接 ASR
 
-#### 安装教程
+### 启动
+```bash
+mvn spring-boot:run
+```
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+默认端口：`8080`
 
-#### 使用说明
+### 常用地址
+- 健康检查：`GET http://localhost:8080/api/health`
+- Swagger UI：`http://localhost:8080/swagger-ui/index.html`
+- OpenAPI JSON：`http://localhost:8080/v3/api-docs`
+- 场景列表：`GET http://localhost:8080/api/scenes`
+- 场景详情：`GET http://localhost:8080/api/scenes/{id}`
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+## /realtime WebSocket 最小协议（MVP）
 
-#### 参与贡献
+连接：`ws://localhost:8080/realtime`
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+### 1) 创建会话
+客户端发送（文本帧）：
+```json
+{"type":"session.create","requestId":"r1","payload":{"sceneId":"interview","difficulty":"A2"}}
+```
+服务端返回（文本帧）：
+```json
+{"type":"server.ack","requestId":"r1","payload":{"sessionId":"..."}}
+```
 
+### 2) 开始音频
+客户端发送（文本帧）：
+```json
+{"type":"audio.start","requestId":"r2","payload":{"codec":"opus","container":"webm","sampleRate":48000,"chunkMs":200}}
+```
+服务端返回：
+```json
+{"type":"server.audio.started","requestId":"r2","payload":{"streamId":"..."}}
+```
 
-#### 特技
+### 3) 发送音频分片（二进制帧）
+二进制帧格式：
+- 前 4 字节：`int32 seq`（大端序，Java `ByteBuffer.getInt()` 默认）
+- 后续：音频原始 bytes（通常为 webm/opus 分片数据）
 
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+服务端每收到一帧，会返回（文本帧）：
+```json
+{"type":"server.audio.ack","payload":{"seq":123,"receivedBytes":4567}}
+```
+
+### 4) 结束音频
+客户端发送（文本帧）：
+```json
+{"type":"audio.stop","requestId":"r3","payload":{"reason":"user_stop"}}
+```
+服务端可能依次返回：
+- `server.audio.saved`：已将收到的音频分片原样落盘为 `.webm`
+- `server.audio.pcm.saved`：若 FFmpeg 可用，已解码为 `.pcm`（16k/mono/s16le）
+- `server.audio.stopped`
+
+## 配置项（application.yml）
+- `realtime.audioDumpDir`：webm 落盘目录（默认 `./tmp/audio-dumps`）
+- `realtime.audioDumpMaxBytes`：单次会话最大缓存字节数（默认 10MB）
+- `realtime.ffmpegPath`：ffmpeg 命令路径（默认 `ffmpeg`）
+- `realtime.ffmpegTimeoutSeconds`：解码超时秒数（默认 `10`）
+- `realtime.pcmDumpDir`：pcm 落盘目录（默认 `./tmp/audio-pcm`）
+
+## 参与贡献
+建议保持「每个 PR 只做一件事」，便于 review 与回滚：
+1. Fork 本仓库
+2. 新建 `feat-xxx` 分支
+3. 提交代码
+4. 创建 Pull Request
