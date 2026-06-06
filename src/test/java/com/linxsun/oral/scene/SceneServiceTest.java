@@ -1,15 +1,19 @@
 package com.linxsun.oral.scene;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@SpringBootTest
 class SceneServiceTest {
+
+    @Autowired
+    private SceneService sceneService;
 
     @Test
     void shouldContainBuiltInScenes() {
-        SceneService sceneService = new SceneService();
-
         assertTrue(sceneService.listScenes().size() >= 3);
         assertTrue(sceneService.findById("interview").isPresent());
         assertTrue(sceneService.findById("ordering").isPresent());
@@ -18,8 +22,6 @@ class SceneServiceTest {
 
     @Test
     void shouldReturnEmptyWhenNotFound() {
-        SceneService sceneService = new SceneService();
-
         assertTrue(sceneService.findById("not-exist").isEmpty());
         assertTrue(sceneService.findById("").isEmpty());
         assertTrue(sceneService.findById(null).isEmpty());

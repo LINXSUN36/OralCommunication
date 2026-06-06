@@ -25,6 +25,7 @@ Default port: `8080`
 - OpenAPI JSON: `http://localhost:8080/v3/api-docs`
 - Scenes: `GET http://localhost:8080/api/scenes`
 - Scene detail: `GET http://localhost:8080/api/scenes/{id}`
+- H2 Console (dev only): `http://localhost:8080/h2-console` (default JDBC URL: `jdbc:h2:mem:oral`)
 
 ## /realtime WebSocket Minimal Protocol (MVP)
 
@@ -71,6 +72,9 @@ Server may return:
 - `server.audio.stopped`
 
 ## Config (application.yml)
+- H2 database (in-memory by default):
+  - `spring.datasource.url` (default `jdbc:h2:mem:oral`)
+  - `spring.h2.console.enabled` (default `true`, path `/h2-console`)
 - `realtime.audioDumpDir` (default `./tmp/audio-dumps`)
 - `realtime.audioDumpMaxBytes` (default `10MB`)
 - `realtime.ffmpegPath` (default `ffmpeg`)
