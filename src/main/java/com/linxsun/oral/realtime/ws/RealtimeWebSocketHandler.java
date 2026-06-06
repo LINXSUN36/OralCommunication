@@ -3,7 +3,9 @@ package com.linxsun.oral.realtime.ws;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linxsun.oral.realtime.audio.AudioDumpService;
 import com.linxsun.oral.realtime.ws.protocol.AudioChunkAckPayload;
+import com.linxsun.oral.realtime.ws.protocol.AudioSavedPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioStartPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioStartedPayload;
 import com.linxsun.oral.realtime.ws.protocol.AudioStopPayload;
@@ -18,7 +20,9 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.UUID;
 
 /**
@@ -36,11 +40,14 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
     private static final String ATTR_SESSION_ID = "realtime.sessionId";
     private static final String ATTR_AUDIO_ACTIVE = "realtime.audioActive";
     private static final String ATTR_AUDIO_STREAM_ID = "realtime.audioStreamId";
+    private static final String ATTR_AUDIO_BUFFER = "realtime.audioBuffer";
 
     private final ObjectMapper objectMapper;
+    private final AudioDumpService audioDumpService;
 
-    public RealtimeWebSocketHandler(ObjectMapper objectMapper) {
+    public RealtimeWebSocketHandler(ObjectMapper objectMapper, AudioDumpService audioDumpService) {
         this.objectMapper = objectMapper;
+        this.audioDumpService = audioDumpService;
     }
 
     @Override
@@ -94,7 +101,31 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         }
 
         int seq = buf.getInt(); // 前 4 字节：int32 seq
-        int audioBytes = buf.remaining(); // 剩余：音频 bytes
+        int audioBytes = buf.remaining(); // 剩余：音频 bytes（原始数据，通常为 webm/opus）
+
+        ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
+        if (audioBuffer == null) {
+            session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                    "server.error",
+                    null,
+                    "audio_buffer_missing"
+            ))));
+            return;
+        }
+
+        if ((long) audioBuffer.size() + audioBytes > audioDumpService.getMaxBytes()) {
+            session.getAttributes().put(ATTR_AUDIO_ACTIVE, false);
+            session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                    "server.error",
+                    null,
+                    "audio_too_large"
+            ))));
+            return;
+        }
+
+        byte[] bytes = new byte[audioBytes];
+        buf.get(bytes);
+        audioBuffer.write(bytes);
 
         WsEvent ack = new WsEvent(
                 "server.audio.ack",
@@ -138,6 +169,7 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         session.getAttributes().put(ATTR_AUDIO_ACTIVE, true);
         String streamId = UUID.randomUUID().toString();
         session.getAttributes().put(ATTR_AUDIO_STREAM_ID, streamId);
+        session.getAttributes().put(ATTR_AUDIO_BUFFER, new ByteArrayOutputStream());
 
         WsEvent started = new WsEvent(
                 "server.audio.started",
@@ -160,7 +192,28 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         // payload 预留：可携带 reason / duration 等（本 PR 不做业务处理）
 
         session.getAttributes().put(ATTR_AUDIO_ACTIVE, false);
+
+        String streamId = getAudioStreamId(session);
+        ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
+        if (streamId != null && audioBuffer != null) {
+            try {
+                Path savedPath = audioDumpService.saveWebm(streamId, audioBuffer.toByteArray());
+                session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                        "server.audio.saved",
+                        event.getRequestId(),
+                        new AudioSavedPayload(streamId, savedPath.toString(), audioBuffer.size())
+                ))));
+            } catch (Exception e) {
+                session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                        "server.error",
+                        event.getRequestId(),
+                        "audio_save_failed"
+                ))));
+            }
+        }
+
         session.getAttributes().remove(ATTR_AUDIO_STREAM_ID);
+        session.getAttributes().remove(ATTR_AUDIO_BUFFER);
 
         session.sendMessage(new TextMessage(writeJson(new WsEvent(
                 "server.audio.stopped",
@@ -177,6 +230,16 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
     private String getSessionId(WebSocketSession session) {
         Object v = session.getAttributes().get(ATTR_SESSION_ID);
         return v == null ? null : v.toString();
+    }
+
+    private String getAudioStreamId(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_STREAM_ID);
+        return v == null ? null : v.toString();
+    }
+
+    private ByteArrayOutputStream getAudioBuffer(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_BUFFER);
+        return v instanceof ByteArrayOutputStream b ? b : null;
     }
 
     private WsEvent safeReadEvent(String json) {
