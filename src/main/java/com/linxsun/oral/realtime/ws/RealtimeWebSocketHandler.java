@@ -24,6 +24,7 @@ import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -44,7 +45,13 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
     private static final String ATTR_SCENE_ID = "realtime.sceneId";
     private static final String ATTR_AUDIO_ACTIVE = "realtime.audioActive";
     private static final String ATTR_AUDIO_STREAM_ID = "realtime.audioStreamId";
+    private static final String ATTR_AUDIO_CONTAINER = "realtime.audioContainer";
+    private static final String ATTR_AUDIO_SAMPLE_RATE = "realtime.audioSampleRate";
+    private static final String ATTR_AUDIO_CHANNELS = "realtime.audioChannels";
+    private static final String ATTR_AUDIO_BYTES = "realtime.audioBytes";
     private static final String ATTR_AUDIO_BUFFER = "realtime.audioBuffer";
+    private static final String ATTR_AUDIO_PCM_OUT = "realtime.audioPcmOut";
+    private static final String ATTR_AUDIO_PCM_PATH = "realtime.audioPcmPath";
 
     private final ObjectMapper objectMapper;
     private final AudioDumpService audioDumpService;
@@ -114,20 +121,15 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         }
 
         int seq = buf.getInt(); // 前 4 字节：int32 seq
-        int audioBytes = buf.remaining(); // 剩余：音频 bytes（原始数据，通常为 webm/opus）
+        int audioBytes = buf.remaining(); // 剩余：音频 bytes（原始数据）
 
-        ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
-        if (audioBuffer == null) {
-            session.sendMessage(new TextMessage(writeJson(new WsEvent(
-                    "server.error",
-                    null,
-                    "audio_buffer_missing"
-            ))));
-            return;
-        }
+        byte[] bytes = new byte[audioBytes];
+        buf.get(bytes);
 
-        if ((long) audioBuffer.size() + audioBytes > audioDumpService.getMaxBytes()) {
+        long total = getAudioBytes(session) + audioBytes;
+        if (total > audioDumpService.getMaxBytes()) {
             session.getAttributes().put(ATTR_AUDIO_ACTIVE, false);
+            closeQuietly(getPcmOut(session));
             session.sendMessage(new TextMessage(writeJson(new WsEvent(
                     "server.error",
                     null,
@@ -135,10 +137,33 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
             ))));
             return;
         }
+        session.getAttributes().put(ATTR_AUDIO_BYTES, total);
 
-        byte[] bytes = new byte[audioBytes];
-        buf.get(bytes);
-        audioBuffer.write(bytes);
+        String container = getAudioContainer(session);
+        if ("pcm".equalsIgnoreCase(container)) {
+            OutputStream out = getPcmOut(session);
+            if (out == null) {
+                session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                        "server.error",
+                        null,
+                        "pcm_stream_missing"
+                ))));
+                return;
+            }
+            out.write(bytes);
+        } else {
+            // 默认：webm/opus 分片，先聚合后落盘（调试用途）
+            ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
+            if (audioBuffer == null) {
+                session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                        "server.error",
+                        null,
+                        "audio_buffer_missing"
+                ))));
+                return;
+            }
+            audioBuffer.write(bytes);
+        }
 
         WsEvent ack = new WsEvent(
                 "server.audio.ack",
@@ -188,12 +213,32 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         }
 
         AudioStartPayload payload = convertPayload(event.getPayload(), AudioStartPayload.class);
-        // payload 允许为空（使用默认值），本 PR 只做状态切换与 ACK
+        // payload 允许为空（使用默认值）
 
         session.getAttributes().put(ATTR_AUDIO_ACTIVE, true);
         String streamId = UUID.randomUUID().toString();
         session.getAttributes().put(ATTR_AUDIO_STREAM_ID, streamId);
-        session.getAttributes().put(ATTR_AUDIO_BUFFER, new ByteArrayOutputStream());
+        session.getAttributes().put(ATTR_AUDIO_BYTES, 0L);
+
+        String container = payload == null || payload.getContainer() == null || payload.getContainer().isBlank()
+                ? "webm"
+                : payload.getContainer().trim();
+        session.getAttributes().put(ATTR_AUDIO_CONTAINER, container);
+
+        int sampleRate = payload == null || payload.getSampleRate() == null ? 16000 : payload.getSampleRate();
+        int channels = payload == null || payload.getChannels() == null ? 1 : payload.getChannels();
+        session.getAttributes().put(ATTR_AUDIO_SAMPLE_RATE, sampleRate);
+        session.getAttributes().put(ATTR_AUDIO_CHANNELS, channels);
+
+        // 低延迟链路：客户端直接推 PCM（s16le），服务端边收边写（无需 FFmpeg）。
+        if ("pcm".equalsIgnoreCase(container)) {
+            AudioDumpService.PcmStream pcm = audioDumpService.openPcmStream(streamId);
+            session.getAttributes().put(ATTR_AUDIO_PCM_OUT, pcm.outputStream());
+            session.getAttributes().put(ATTR_AUDIO_PCM_PATH, pcm.path().toString());
+        } else {
+            // 调试链路：webm/opus 先缓存，audio.stop 后落盘 + 可选解码
+            session.getAttributes().put(ATTR_AUDIO_BUFFER, new ByteArrayOutputStream());
+        }
 
         WsEvent started = new WsEvent(
                 "server.audio.started",
@@ -218,42 +263,60 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         session.getAttributes().put(ATTR_AUDIO_ACTIVE, false);
 
         String streamId = getAudioStreamId(session);
-        ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
-        if (streamId != null && audioBuffer != null) {
-            try {
-                Path savedPath = audioDumpService.saveWebm(streamId, audioBuffer.toByteArray());
-                session.sendMessage(new TextMessage(writeJson(new WsEvent(
-                        "server.audio.saved",
-                        event.getRequestId(),
-                        new AudioSavedPayload(streamId, savedPath.toString(), audioBuffer.size())
-                ))));
+        String container = getAudioContainer(session);
 
-                // 解码为 PCM（用于后续 ASR 调试）。如果失败，仅返回错误事件，不影响 audio.stopped。
+        if ("pcm".equalsIgnoreCase(container)) {
+            // PCM：边收边写，stop 时关闭流并返回 pcm.saved
+            OutputStream out = getPcmOut(session);
+            closeQuietly(out);
+            String pcmPath = getPcmPath(session);
+            int sampleRate = getSampleRate(session);
+            int channels = getChannels(session);
+            if (streamId != null && pcmPath != null) {
+                session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                        "server.audio.pcm.saved",
+                        event.getRequestId(),
+                        new AudioPcmSavedPayload(streamId, pcmPath, sampleRate, channels)
+                ))));
+            }
+        } else {
+            // webm：聚合后落盘，并可选解码为 PCM（调试用途）
+            ByteArrayOutputStream audioBuffer = getAudioBuffer(session);
+            if (streamId != null && audioBuffer != null) {
                 try {
-                    Path pcmPath = audioDecodeService.decodeWebmToPcm16kMono(streamId, savedPath);
+                    Path savedPath = audioDumpService.saveWebm(streamId, audioBuffer.toByteArray());
                     session.sendMessage(new TextMessage(writeJson(new WsEvent(
-                            "server.audio.pcm.saved",
+                            "server.audio.saved",
                             event.getRequestId(),
-                            new AudioPcmSavedPayload(streamId, pcmPath.toString(), 16000, 1)
+                            new AudioSavedPayload(streamId, savedPath.toString(), audioBuffer.size())
                     ))));
+
+                    // 解码为 PCM（用于后续 ASR 调试）。如果失败，仅返回错误事件，不影响 audio.stopped。
+                    try {
+                        Path pcmPath = audioDecodeService.decodeWebmToPcm16kMono(streamId, savedPath);
+                        session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                                "server.audio.pcm.saved",
+                                event.getRequestId(),
+                                new AudioPcmSavedPayload(streamId, pcmPath.toString(), 16000, 1)
+                        ))));
+                    } catch (Exception e) {
+                        session.sendMessage(new TextMessage(writeJson(new WsEvent(
+                                "server.error",
+                                event.getRequestId(),
+                                "audio_decode_failed"
+                        ))));
+                    }
                 } catch (Exception e) {
                     session.sendMessage(new TextMessage(writeJson(new WsEvent(
                             "server.error",
                             event.getRequestId(),
-                            "audio_decode_failed"
+                            "audio_save_failed"
                     ))));
                 }
-            } catch (Exception e) {
-                session.sendMessage(new TextMessage(writeJson(new WsEvent(
-                        "server.error",
-                        event.getRequestId(),
-                        "audio_save_failed"
-                ))));
             }
         }
 
-        session.getAttributes().remove(ATTR_AUDIO_STREAM_ID);
-        session.getAttributes().remove(ATTR_AUDIO_BUFFER);
+        cleanupAudioAttrs(session);
 
         session.sendMessage(new TextMessage(writeJson(new WsEvent(
                 "server.audio.stopped",
@@ -277,9 +340,39 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
         return v == null ? null : v.toString();
     }
 
+    private String getAudioContainer(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_CONTAINER);
+        return v == null ? "webm" : v.toString();
+    }
+
     private ByteArrayOutputStream getAudioBuffer(WebSocketSession session) {
         Object v = session.getAttributes().get(ATTR_AUDIO_BUFFER);
         return v instanceof ByteArrayOutputStream b ? b : null;
+    }
+
+    private OutputStream getPcmOut(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_PCM_OUT);
+        return v instanceof OutputStream o ? o : null;
+    }
+
+    private String getPcmPath(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_PCM_PATH);
+        return v == null ? null : v.toString();
+    }
+
+    private long getAudioBytes(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_BYTES);
+        return v instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private int getSampleRate(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_SAMPLE_RATE);
+        return v instanceof Number n ? n.intValue() : 16000;
+    }
+
+    private int getChannels(WebSocketSession session) {
+        Object v = session.getAttributes().get(ATTR_AUDIO_CHANNELS);
+        return v instanceof Number n ? n.intValue() : 1;
     }
 
     private WsEvent safeReadEvent(String json) {
@@ -309,7 +402,29 @@ public class RealtimeWebSocketHandler extends AbstractWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        // 预留：清理会话资源（本 PR 不做）
+        // 清理流式资源（例如 PCM 输出流）
+        closeQuietly(getPcmOut(session));
+    }
+
+    private void cleanupAudioAttrs(WebSocketSession session) {
+        session.getAttributes().remove(ATTR_AUDIO_STREAM_ID);
+        session.getAttributes().remove(ATTR_AUDIO_CONTAINER);
+        session.getAttributes().remove(ATTR_AUDIO_SAMPLE_RATE);
+        session.getAttributes().remove(ATTR_AUDIO_CHANNELS);
+        session.getAttributes().remove(ATTR_AUDIO_BYTES);
+        session.getAttributes().remove(ATTR_AUDIO_BUFFER);
+        session.getAttributes().remove(ATTR_AUDIO_PCM_OUT);
+        session.getAttributes().remove(ATTR_AUDIO_PCM_PATH);
+    }
+
+    private void closeQuietly(OutputStream out) {
+        if (out == null) {
+            return;
+        }
+        try {
+            out.close();
+        } catch (Exception ignored) {
+        }
     }
 }
 
